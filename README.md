@@ -1,46 +1,51 @@
 # stat-tutor
 
-A RAG pipeline built by hand, end-to-end, to learn how the pieces work. Acts as a tutor for a statistics course, answering student questions using the course's own material (PDFs/HTML converted to Markdown), with retrieval, generation, and evaluation all implemented from scratch.
+A hand-built retrieval-augmented question-answering system for statistics course material. It ingests PDFs and HTML, retrieves relevant course passages, and answers student questions using a swappable local or hosted language model.
 
-Runs against a **local Ollama model** or **Azure OpenAI**, switched via one config value — no code changes.
+The pipeline uses **pdfplumber** for PDF text extraction, **trafilatura** for HTML extraction, **tiktoken** for token-based chunking, and **sentence-transformers** for local embeddings. Generation can use **Ollama** locally or **Azure OpenAI** through the **OpenAI Python SDK**, selected in one config value.
 
 ## Setup
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill in Azure keys as needed
-ollama pull llama3.2:3b   # or whatever's in configs/default.yaml
+cp .env.example .env   # fill in Azure keys when using Azure
+```
+
+The committed config selects Azure by default. To use Ollama, set `provider: local` in `configs/default.yaml` and pull the configured model:
+
+```bash
+ollama pull deepseek-r1:1.5b
 ```
 
 ## Provider
 
-`src/provider.py` is the single seam between local and hosted inference. Everything else in the pipeline calls `get_provider()` and never knows which backend it's talking to.
+`src/provider.py` is the single seam between local and hosted inference. Everything else in the pipeline calls `get_provider()` and never knows which backend it is using.
 
 ```yaml
 # configs/default.yaml
-provider: local   # or: azure
+provider: azure   # or: local
 
 local:
-  model: llama3.2:3b   # must match `ollama list`
+  model: deepseek-r1:1.5b   # must match `ollama list`
 
 azure:
-  deployment: null      # set once Azure is configured
+  deployment: gpt-5
 ```
 
-Secrets (Azure API key) live in `.env` (never committed); non-secret config (which provider, which model) lives in `configs/default.yaml` (committed).
+Azure credentials live in `.env` (never committed); provider and model selection live in `configs/default.yaml`.
 
 ## Pipeline
 
-Each stage is a standalone script, one input artifact, one output artifact — run independently or chained.
+Each stage is a standalone script — run stages independently or chain them.
 
 | Stage | Script | In → Out | What it does |
 |---|---|---|---|
-| **Ingest** | `src/ingest.py` | `data/raw/*.pdf,.html` → `data/markdown/*.md` | Converts source docs to Markdown. PDFs go through Marker (handles LaTeX math and figures); HTML through trafilatura. |
-| **Chunk** | `src/chunk.py` | `data/markdown/*.md` → `data/chunks/chunks.jsonl` | Splits Markdown into fixed-size, overlapping, token-counted chunks. |
-| **Embed** | `src/embed.py` | `chunks.jsonl` → `data/embeddings/vectors.npy` + `metadata.jsonl` | Embeds each chunk locally (`sentence-transformers/all-MiniLM-L6-v2`). No network calls after the model is cached. |
-| **Retrieve** | `src/retrieve.py` | query → top-k chunks | Brute-force cosine similarity in NumPy over the saved vectors — no vector DB, written by hand to see the math. |
-| **Generate** | `src/generate.py` | query → answer | Retrieves context, builds a prompt instructing the model to answer only from provided material (and say so if it can't), calls the active provider. |
+| **Ingest** | `src/ingest.py` | `data/raw/*.pdf,.html` → `data/markdown/*.md` | Extracts PDF text with pdfplumber and HTML content with trafilatura, saving both as Markdown. |
+| **Chunk** | `src/chunk.py` | `data/markdown/*.md` → `data/chunks/chunks.jsonl` | Splits Markdown into fixed-size, overlapping chunks using tiktoken (`cl100k_base`). |
+| **Embed** | `src/embed.py` | `chunks.jsonl` → `data/embeddings/vectors.npy` + `metadata.jsonl` | Embeds each chunk locally with sentence-transformers (`all-MiniLM-L6-v2`). No network calls after the model is cached. |
+| **Retrieve** | `src/retrieve.py` | query → top-k chunks | Computes brute-force cosine similarity in NumPy over saved vectors — no vector database. |
+| **Generate** | `src/generate.py` | query → answer | Retrieves context, prompts the model to answer only from course material (and abstain when it is insufficient), and calls the active provider. |
 
 Quickstart:
 ```bash
@@ -52,12 +57,9 @@ python src/generate.py --query "What is a p-value?"
 
 ## Evaluation
 
-`eval/qa_set.jsonl` holds 15–20 hand-written question/gold-answer/source-file rows pulled from the actual syllabus (including a few "trap" questions with no answer in the material, to test abstention).
+`src/eval/harness.py` computes retrieval `recall@k` and MRR against the gold source file and runs each question through retrieval and generation. The current `eval/qa_set.jsonl` contains three **placeholder** rows, including a trap question; replace them with hand-written questions, gold answers, and sources before interpreting scores. Trap questions without a gold source are excluded from retrieval averages.
 
-`src/eval/harness.py` runs every question through retrieve → generate and scores two things separately:
-
-- **Automatic — retrieval quality:** `recall@k` (was the right source retrieved at all) and `MRR` (how highly ranked), computed directly against `qa_set.jsonl`'s gold source file.
-- **Manual — answer quality:** relevance, groundedness, correctness, uncertainty handling, citation — scored 0–2 by hand via a CSV round-trip (`src/eval/convert_results.py`), since these require judgment an automated check can't yet make reliably.
+Answer quality is set up for manual scoring of relevance, groundedness, correctness, uncertainty handling, and citation. The harness writes blank rubric fields for a CSV round-trip because these judgments are not yet automated reliably.
 
 ```bash
 python src/eval/harness.py --qa eval/qa_set.jsonl
