@@ -68,7 +68,7 @@ python src/eval/convert_results.py to-csv --file eval/results/run_YYYY-MM-DD.jso
 python src/eval/convert_results.py to-jsonl --file eval/results/run_YYYY-MM-DD.csv
 ```
 
-## TODO
+## Future steps
 
 - **Tools:** wire in web search and R code execution (`src/tools/`) as callable functions, routed by keyword for now — not yet an agentic decision (the model doesn't choose whether to call them).
 - **Pre-query check:** rewrite vague/ambiguous student questions into a sharper retrieval query before retrieval runs.
